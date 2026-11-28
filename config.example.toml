@@ -6,6 +6,8 @@ queue_max_age = 15
 capture_timeout = 55
 
 [xiaomi]
+# Set false to send automatic YAIC images only from the local person detector.
+# journal_events = true
 credentials = "login.json"
 
 # Check the Xiaomi Home inventory at startup and while the gateway runs.

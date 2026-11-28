@@ -69,6 +69,8 @@ docker run --rm --network host -e XIAOMIQTT_MQTT_USERNAME -e XIAOMIQTT_MQTT_PASS
 
 ## Home Assistant и обнаружение людей
 
+Шлюз, панель и детектор могут подключаться напрямую к одному брокеру. Чтобы только детектор людей отправлял автоматические снимки в YAIC, задайте `journal_events = false` в `[xiaomi]` у шлюза. Ручная команда `mqtt --snapshot` продолжит работать.
+
 - **Home Assistant.** Включите `home_assistant = true` и `preview = true` в `[mqtt]`, затем перезапустите шлюз. MQTT Discovery создаст устройство с камерой и, при включённом `settings`, элементами управления. В этом режиме JPEG публикуются и при закрытой веб-панели. [Настройка Home Assistant](docs/usage.ru.md#home-assistant)
 - **YAIC и AI Pyramid.** Отдельный процесс `xiaomiqtt -c detector.toml detect` читает непрерывное MQTT-превью, проверяет движение на CPU и отправляет кадр на NPU Pyramid при движении. При обнаружении человека публикует `person_detected` и тот же JPEG с общим `event_id`. Требуется работающий HTTP-сервис `POST /detect` на Pyramid. [Конфигурация и формат ответа](docs/usage.ru.md#локальное-обнаружение-людей)
 

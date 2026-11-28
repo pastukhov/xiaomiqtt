@@ -110,8 +110,12 @@ async def run_source(config, pool, source, started, *, single=False):
       if config.settings:
         from .settings import CameraSettings
         tasks.create_task(CameraSettings(pool, broker).run())
-      tasks.create_task(poll(pool, source, worker, broker, config, started))
-      tasks.create_task(consume(worker))
+      if config.journal_events:
+        tasks.create_task(poll(pool, source, worker, broker, config, started))
+        tasks.create_task(consume(worker))
+      elif not (config.preview or config.settings):
+        # A status-only source still owns its MQTT connection until shutdown.
+        await asyncio.Event().wait()
   finally:
     if preview is not None:
       await preview.close()

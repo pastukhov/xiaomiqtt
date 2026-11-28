@@ -37,6 +37,7 @@ class Config:
   home_assistant_bridge_status_topic: str = ""
   auto_discover: bool = False
   discovery_interval: float = 60.0
+  journal_events: bool = True
 
 
 @dataclass(frozen=True)
@@ -166,6 +167,9 @@ def load_config(path: Path) -> Config:
   camera_section = data.get("cameras", {})
   if not all(isinstance(section, dict) for section in (account, mqtt, camera_section)):
     raise ValueError("Expected configuration tables")
+  journal_events = account.get("journal_events", True)
+  if type(journal_events) is not bool:
+    raise ValueError("xiaomi.journal_events must be a boolean")
   credentials = account.get("credentials", "login.json")
   if not isinstance(credentials, str) or not credentials:
     raise ValueError("Invalid Xiaomi credentials path")
@@ -210,6 +214,7 @@ def load_config(path: Path) -> Config:
     credentials=path.parent / Path(credentials).expanduser(),
     cameras=cameras,
     auto_discover=auto_discover,
+    journal_events=journal_events,
     discovery_interval=number(account, "discovery_interval", 60.0, 5, 3600),
     **connection,
     preview=preview,

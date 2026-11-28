@@ -67,6 +67,8 @@ Open the [local dashboard](http://127.0.0.1:8097). To reach it from another comp
 
 **Home Assistant.** Enable `home_assistant = true` and `preview = true` under `[mqtt]`, enable MQTT Discovery in Home Assistant, and restart the gateway. This also keeps the preview stream running when the dashboard is closed.
 
+The gateway, dashboard and detector can connect directly to the same broker. Set `journal_events = false` under `[xiaomi]` in the gateway config to send automatic YAIC snapshots only from the person detector. Manual `mqtt --snapshot` requests remain available.
+
 **Local person detection.** Run `xiaomiqtt -c detector.toml detect` against a continuous preview feed. Set `[mqtt].host` to your broker and `[detection].pyramid_url` to your AI Pyramid endpoint. Omit `sources` in automatic mode to follow new cameras, or set `sources = ["front"]` to limit detection. The CPU checks for motion first. For a moving scene, the service POSTs the original JPEG to `/detect` and expects a JSON list of person boxes with `confidence` and pixel coordinates `xyxy`. A positive result publishes `person_detected` and the same JPEG under a shared event ID.
 
 [Example configuration](config.example.toml) · [Detailed reference in Russian](docs/usage.ru.md) · [MIT license](LICENSE) · [Third-party notices](NOTICE)

@@ -86,6 +86,31 @@ class CameraTests(unittest.IsolatedAsyncioTestCase):
       await CameraPool(AsyncMock(), {}).snapshot("missing")
 
 
+class JournalConfigTests(unittest.IsolatedAsyncioTestCase):
+  async def test_gateway_stays_connected_without_polling_disabled_journal(self):
+    from xiaomiqtt.cli import run_source
+    from xiaomiqtt.config import load_config
+
+    with tempfile.TemporaryDirectory() as tmp:
+      config_file = Path(tmp) / "config.toml"
+      config_file.write_text("[xiaomi]\njournal_events = false\n")
+      config = load_config(config_file)
+    started = asyncio.Event()
+    broker = AsyncMock()
+    broker.start.side_effect = started.set
+    with patch("xiaomiqtt.mqtt.Broker", return_value=broker), patch("xiaomiqtt.cli.poll") as poll:
+      task = asyncio.create_task(run_source(config, AsyncMock(), "test", 0))
+      try:
+        await asyncio.wait_for(started.wait(), 1)
+        await asyncio.sleep(0)
+        poll.assert_not_called()
+        self.assertFalse(task.done())
+      finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    broker.stop.assert_awaited_once()
+
+
 class PollTests(unittest.IsolatedAsyncioTestCase):
   async def test_overlap_retries_and_deduplicates(self):
     entries = [{"createTime": 100001, "fileId": "sensitive", "tags": ["Motion"]}]
