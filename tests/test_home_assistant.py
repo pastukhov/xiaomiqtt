@@ -30,7 +30,7 @@ class HomeAssistantTests(unittest.IsolatedAsyncioTestCase):
     components = payload["components"]
     self.assertIsNone(components["camera"]["name"])
     self.assertEqual(components["on"]["name"], "Спящий режим")
-    self.assertEqual(set(components) - {"camera"}, set(PROPERTIES))
+    self.assertEqual(set(components) - {"camera", "pan_left", "pan_right"}, set(PROPERTIES))
     self.assertEqual(components["camera"]["topic"], "yard/xiaomi/cam-3/preview/frame")
     self.assertEqual(components["camera"]["encoding"], "")
     self.assertNotIn("command_topic", components["motion_tracking"])
@@ -115,6 +115,17 @@ class HomeAssistantTests(unittest.IsolatedAsyncioTestCase):
     env = Environment(undefined=StrictUndefined)
     _, payload = discovery(Topics("cam-3"), settings=True)
     components = payload["components"]
+    from datetime import datetime, timezone
+    ts = datetime.now(timezone.utc)
+    for direction in ("left", "right"):
+      button = components["pan_" + direction]
+      self.assertEqual((button["platform"], button["qos"], button["retain"]), ("button", 0, False))
+      self.assertEqual(button["command_topic"], "xiaomi/cam-3/settings/set")
+      rendered = env.from_string(button["command_template"]).render(utcnow=lambda: ts, value=button["payload_press"])
+      command = json.loads(rendered)
+      self.assertEqual(command["pan"], direction)
+      self.assertEqual(command["expires_at"], int(ts.timestamp()) + 15)
+      self.assertRegex(command["request_id"], r"^ha-[0-9]{20}$")
     for key, (_, values) in PROPERTIES.items():
       component = components[key]
       state = env.from_string(component["value_template"])

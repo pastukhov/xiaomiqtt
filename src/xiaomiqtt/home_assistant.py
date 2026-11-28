@@ -78,6 +78,18 @@ def discovery(topics, *, settings, bridge_status_topic=""):
       name: setting_component(topics, device_id, name, values)
       for name, (_, values) in PROPERTIES.items()
     })
+    for direction, label in (("left", "Влево"), ("right", "Вправо")):
+      key = f"pan_{direction}"
+      components[key] = {
+        "platform": "button", "name": label, "unique_id": f"{device_id}_{key}",
+        "icon": f"mdi:arrow-{direction}", "command_topic": topics.settings + "/set",
+        "qos": 0, "retain": False, "payload_press": direction,
+        "command_template": (
+          "{% set ts = utcnow() %}"
+          '{"pan":"{{ value }}","request_id":"ha-{{ ts.strftime(\'%Y%m%d%H%M%S%f\') }}",'
+          '"expires_at":{{ ts.timestamp() | int + 15 }}}'
+        ),
+      }
   payload = {
     "device": {
       "identifiers": [device_id], "name": camera_display_name(topics.source),
