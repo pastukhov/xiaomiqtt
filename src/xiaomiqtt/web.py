@@ -14,7 +14,7 @@ from aiohttp import web
 import paho.mqtt.client as mqtt
 
 from .camera import MAX_JPEG_BYTES, camera_display_name
-from .gateway import Topics
+from .gateway import Topics, topic_source
 from .settings import PROPERTIES, SETTINGS_MAX_AGE, known_settings, settings_fingerprint, valid_value
 
 
@@ -49,17 +49,11 @@ class Dashboard:
   def __init__(self, config):
     self.config = config
     self.epoch = uuid4().hex
-    self.sources = {source: CameraState() for source in config.cameras}
-    self.topics = {source: Topics(source, config.prefix) for source in self.sources}
+    self.sources = {}
+    self.topics = {}
     self.routes = {}
-    for source, topics in self.topics.items():
-      self.routes.update({
-        topics.status: (source, "status", 1),
-        topics.settings: (source, "settings", 1),
-        topics.settings + "/freshness": (source, "settings_freshness", 1),
-        topics.settings + "/result": (source, "result", 1),
-        topics.preview_frame: (source, "frame", 0),
-      })
+    for source in config.cameras:
+      self.add_source(source)
     self.pending = {}
     self._latest = {}
     self._results = deque(maxlen=2 * MAX_COMMANDS)
@@ -80,6 +74,26 @@ class Dashboard:
     if config.mqtt_tls:
       self.client.tls_set()
 
+  def add_source(self, source):
+    self.sources[source] = CameraState()
+    topics = self.topics[source] = Topics(source, self.config.prefix)
+    routes = {
+      topics.status: (source, "status", 1),
+      topics.settings: (source, "settings", 1),
+      topics.settings + "/freshness": (source, "settings_freshness", 1),
+      topics.settings + "/result": (source, "result", 1),
+      topics.preview_frame: (source, "frame", 0),
+    }
+    self.routes.update(routes)
+    return routes
+
+  @staticmethod
+  def subscribe_routes(client, routes):
+    for topic, (_, kind, qos) in routes.items():
+      client.subscribe(topic, options=mqtt.SubscribeOptions(
+        qos=qos, retainAsPublished=True, retainHandling=2 if kind in {"frame", "result"} else 0,
+      ))
+
   async def start(self):
     self.loop = asyncio.get_running_loop()
     self.client.connect_async(self.config.mqtt_host, self.config.mqtt_port, keepalive=20)
@@ -94,11 +108,9 @@ class Dashboard:
     if reason.is_failure:
       LOG.warning("Dashboard MQTT login rejected (%s)", reason)
       return
-    # MQTT v5 preserves the publisher's retain flag on non-retained traffic.
-    for topic, (_, kind, qos) in self.routes.items():
-      client.subscribe(topic, options=mqtt.SubscribeOptions(
-        qos=qos, retainAsPublished=True, retainHandling=2 if kind in {"frame", "result"} else 0,
-      ))
+    self.subscribe_routes(client, self.routes.copy())
+    if self.config.auto_discover:
+      client.subscribe(Topics("+", self.config.prefix).status, qos=1)
 
   def _subscribed(self, client, userdata, mid, reasons, properties):
     if any(reason.is_failure for reason in reasons):
@@ -121,14 +133,20 @@ class Dashboard:
   def _message(self, client, userdata, msg):
     route = self.routes.get(msg.topic)
     if route is None:
-      return
-    source, kind, _ = route
+      source = topic_source(msg.topic, self.config.prefix, "/status") if self.config.auto_discover else None
+      if source is None:
+        return
+      kind = "status"
+    else:
+      source, kind, _ = route
     if kind in {"frame", "result"} and msg.retain:
       return
     if len(msg.payload) > (MAX_JPEG_BYTES if kind == "frame" else 4096):
       return
     # Hand off at most one frame per source to the HTTP loop even if it is busy.
     with self._mailbox_lock:
+      if kind == "status" and source not in self.sources and len(self._latest) >= 256:
+        return
       if kind == "result":
         self._results.append((source, msg.payload))
       else:
@@ -149,6 +167,16 @@ class Dashboard:
       self.receive(source, "result", payload)
 
   def receive(self, source, kind, payload, timestamp=None):
+    if source not in self.sources:
+      if not self.config.auto_discover or kind != "status" or len(self.sources) >= 128:
+        return
+      try:
+        incoming = json.loads(payload)
+      except (ValueError, RecursionError):
+        return
+      if not isinstance(incoming, dict) or incoming.get("status") != "online":
+        return
+      self.subscribe_routes(self.client, self.add_source(source))
     state = self.sources[source]
     if kind == "frame":
       if payload.startswith(b"\xff\xd8") and payload.endswith(b"\xff\xd9"):

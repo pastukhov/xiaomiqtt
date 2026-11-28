@@ -1,6 +1,9 @@
 """Acquire one fresh JPEG from an authenticated ipc020 camera."""
 
 import asyncio
+from collections import Counter
+from hashlib import sha256
+from ipaddress import IPv4Address
 import json
 import logging
 import os
@@ -24,6 +27,10 @@ CODECS = {4: "h264", 5: "hevc"}
 
 def camera_display_name(source: str) -> str:
   return f"Xiaomi {MODEL} · {source}"
+
+
+def device_source(device: CameraDevice) -> str:
+  return "cam-" + sha256(device.did.encode()).hexdigest()[:12]
 
 
 def match_camera(devices: list[CameraDevice], host: str) -> CameraDevice | None:
@@ -84,9 +91,11 @@ async def decode_jpeg(raw: Path, frame: Path, codec: str) -> bytes:
 class CameraPool:
   def __init__(
     self, cloud: XiaomiCloud, hosts: dict[str, str], timeout: float = 55, credentials: Path | None = None,
+    *, auto_discover: bool = False,
   ):
     self.cloud = cloud
-    self.hosts = hosts
+    self.hosts = hosts.copy()
+    self.auto_discover = auto_discover
     self.timeout = timeout
     self.credentials = credentials
     self.previews = {}
@@ -107,14 +116,32 @@ class CameraPool:
 
   async def discover(self) -> None:
     inventory = await self.cloud.devices()
-    self.devices = {
-      source: device
-      for source, host in self.hosts.items()
-      if (device := match_camera(inventory, host)) is not None
-    }
+    cameras = [d for d in inventory if d.model == MODEL]
+    addresses = Counter(d.host for d in cameras)
+    aliases = {selector: source for source, selector in self.hosts.items()}
+    found = {}
+    for device in cameras:
+      if addresses[device.host] != 1:
+        continue
+      try:
+        ip = IPv4Address(device.host)
+      except ValueError:
+        continue
+      if ip.is_loopback or ip.is_multicast or ip.is_unspecified or ip.is_reserved:
+        continue
+      stable = device_source(device)
+      source = aliases.get(stable) or aliases.get(device.host)
+      if source is None:
+        if not self.auto_discover or not ip.is_private or ip.is_link_local or stable in self.hosts:
+          continue
+        source = stable
+      found[source] = device
+    self.devices = found
+    for source in found:
+      self._locks.setdefault(source, asyncio.Lock())
 
   async def snapshot(self, source: str) -> bytes:
-    if source not in self.hosts:
+    if source not in self.hosts and source not in self.devices:
       raise ValueError("Unknown camera source")
     preview = self.previews.get(source)
     async with asyncio.timeout(self.timeout):
@@ -149,7 +176,7 @@ class CameraPool:
     for attempt in range(3):
       provision = await self.cloud.legacy_provision_ipc020(device)
       try:
-        client = await TutkClient.connect(self.hosts[source], provision)
+        client = await TutkClient.connect(device.host, provision)
         break
       except TransportError as error:
         if str(error) != "TUTK lan_discovery timed out" or attempt == 2:

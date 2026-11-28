@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 
 
 SOURCE = re.compile(r"[a-zA-Z0-9_-]{1,64}")
+DEVICE_SOURCE = re.compile(r"cam-[a-f0-9]{12}")
 Box = tuple[float, float, float, float]
 MAX_IGNORE_BOXES = 16
 
@@ -34,6 +35,8 @@ class Config:
   capture_timeout: float = 55
   home_assistant: bool = False
   home_assistant_bridge_status_topic: str = ""
+  auto_discover: bool = False
+  discovery_interval: float = 60.0
 
 
 @dataclass(frozen=True)
@@ -87,7 +90,8 @@ def mqtt_connection(mqtt: dict) -> dict:
 
 
 def load_ignore_boxes(table: object, sources: list[str]) -> dict[str, tuple[Box, ...]]:
-  if not isinstance(table, dict) or set(table) - set(sources):
+  if (not isinstance(table, dict) or any(not SOURCE.fullmatch(s) for s in table)
+      or (sources and set(table) - set(sources))):
     raise ValueError("detection.ignore_boxes must be a table keyed by configured sources")
   ignored = {}
   for source, boxes in table.items():
@@ -116,10 +120,14 @@ def load_detection_config(path: Path) -> DetectionConfig:
     raise ValueError("Expected [detection] and [mqtt] configuration tables")
   sources = detection.get("sources")
   if sources is None:
-    cameras = data.get("cameras")
-    if isinstance(cameras, dict):
-      sources = list(cameras)
-  if (not isinstance(sources, list) or not 1 <= len(sources) <= 32
+    cameras = data.get("cameras", {})
+    account = data.get("xiaomi", {})
+    if not isinstance(cameras, dict) or not isinstance(account, dict):
+      raise ValueError("Expected [cameras] and [xiaomi] tables")
+    sources = [] if account.get("auto_discover", not cameras) else list(cameras)
+  elif sources == []:
+    raise ValueError("Explicit detection.sources cannot be empty")
+  if (not isinstance(sources, list) or len(sources) > 32
       or not all(isinstance(source, str) and SOURCE.fullmatch(source) for source in sources)
       or len(set(sources)) != len(sources)):
     raise ValueError("Configure 1–32 unique detection.sources or camera names")
@@ -165,14 +173,20 @@ def load_config(path: Path) -> Config:
   for source, host in camera_section.items():
     if not SOURCE.fullmatch(source) or not isinstance(host, str):
       raise ValueError("Invalid camera source or address")
+    if DEVICE_SOURCE.fullmatch(host):
+      cameras[source] = host
+      continue
     try:
       ip = ipaddress.IPv4Address(host)
     except ValueError:
-      raise ValueError("Expected a camera IPv4 address") from None
+      raise ValueError("Expected a camera IPv4 address or a stable ID from discover") from None
     if ip.is_unspecified or ip.is_multicast or ip.is_loopback or int(ip) == 0xFFFFFFFF:
       raise ValueError("Invalid camera IPv4 address")
     cameras[source] = str(ip)
-  if not cameras or len(set(cameras.values())) != len(cameras):
+  auto_discover = account.get("auto_discover", not cameras)
+  if type(auto_discover) is not bool:
+    raise ValueError("xiaomi.auto_discover must be a boolean")
+  if (not cameras and not auto_discover) or len(set(cameras.values())) != len(cameras):
     raise ValueError("Configure at least one camera with a unique address")
   connection = mqtt_connection(mqtt)
   preview = mqtt.get("preview", False)
@@ -195,6 +209,8 @@ def load_config(path: Path) -> Config:
   return Config(
     credentials=path.parent / Path(credentials).expanduser(),
     cameras=cameras,
+    auto_discover=auto_discover,
+    discovery_interval=number(account, "discovery_interval", 60.0, 5, 3600),
     **connection,
     preview=preview,
     settings=settings,

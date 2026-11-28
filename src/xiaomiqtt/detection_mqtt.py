@@ -18,7 +18,7 @@ from paho.mqtt.properties import Properties
 from .config import DetectionConfig
 from .detection import Detector, Frame, FrameInbox, Pyramid
 from .events import now_ms
-from .gateway import Topics
+from .gateway import Topics, topic_source
 from .mqtt import PublishError
 
 LOG = logging.getLogger(__name__)
@@ -52,7 +52,7 @@ class DetectionBroker:
     self.config = config
     self.inbox = inbox
     self.loop = asyncio.get_running_loop()
-    self.topics = {Topics(source, config.prefix).preview_frame: source for source in config.sources}
+    self.topics = {Topics(source, config.prefix).preview_frame: source for source in (config.sources or ("+",))}
     self.link: Connection | None = None
 
   @property
@@ -98,10 +98,16 @@ class DetectionBroker:
       self.loop.call_soon_threadsafe(link.startup_done.set)
 
     def received(client, userdata, message):
-      if (message.topic not in link.subscribed or link.lost.is_set() or message.retain
-          or not 0 < len(message.payload) <= self.config.max_jpeg_bytes):
+      if link.lost.is_set() or message.retain or not 0 < len(message.payload) <= self.config.max_jpeg_bytes:
         return
-      self.inbox.offer(self.topics[message.topic], Frame(message.payload, monotonic(), now_ms(), link))
+      if message.topic in link.subscribed:
+        source = self.topics[message.topic]
+      elif not self.config.sources and link.subscribed:
+        source = topic_source(message.topic, self.config.prefix, "/preview/frame")
+      else:
+        return
+      if source is not None:
+        self.inbox.offer(source, Frame(message.payload, monotonic(), now_ms(), link))
 
     def disconnected(client, userdata, flags, reason, properties):
       if not link.lost.is_set():

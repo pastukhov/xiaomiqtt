@@ -8,9 +8,13 @@ capture_timeout = 55
 [xiaomi]
 credentials = "login.json"
 
-[cameras]
-# Replace this documentation address with the IPv4 address of your camera.
-front = "192.0.2.10"
+# Check the Xiaomi Home inventory at startup and while the gateway runs.
+auto_discover = true
+discovery_interval = 60
+
+# Optional stable aliases. The last column of 'xiaomiqtt discover' gives the ID.
+# [cameras]
+# front = "cam-0123456789ab"
 
 [mqtt]
 settings = true
@@ -25,7 +29,7 @@ tls = false
 
 # Used by the separate `xiaomiqtt detect` process.
 # [detection]
-# sources = ["front"] # Defaults to the names in [cameras].
+# sources = ["front"] # Optional allowlist; omit to follow discovered preview topics.
 # pyramid_url = "http://pyramid.example.net:8175/detect"
 # pixel_delta = 20
 # changed_fraction = 0.02

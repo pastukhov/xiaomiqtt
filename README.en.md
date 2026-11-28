@@ -18,7 +18,7 @@ mkdir -p local
 cp config.example.toml local/config.toml
 ```
 
-Replace the example IPv4 address in `[cameras]` with the address of your camera. Keep the name `front` for the following commands. Additional named entries enable more cameras.
+The sample enables automatic discovery. After login the gateway reads supported cameras and their local addresses from your Xiaomi Home inventory.
 
 ```bash
 xcam() {
@@ -31,9 +31,16 @@ xcam login --qr-image /config/login-qr.png
 While login is waiting, open **`local/login-qr.png`** on your computer and scan it with Xiaomi Home. If using SSH, copy the PNG from the server first. Login saves `local/login.json` with mode `0600` and removes the QR image. In the same shell, capture a frame:
 
 ```bash
-xcam photo front /config/front.jpg
-file local/front.jpg
+xcam discover
+xcam photo /config/first.jpg
+file local/first.jpg
 ```
+
+## Automatic discovery
+
+The gateway checks for `ipc020` devices at startup and every 60 seconds. A newly added camera joins MQTT and the dashboard while the gateway runs. Each camera has a stable source name derived from its device ID. On a DHCP address change the gateway reconnects that camera. If an inventory request fails, the current sources keep running.
+
+Run `xcam discover` to list source names, addresses, models and stable IDs. To name a camera, add `front = "cam-0123456789ab"` under `[cameras]` using the ID from the last column. Restart the gateway after editing the config. To restrict the bridge to listed cameras, set `auto_discover = false` under `[xiaomi]`.
 
 ## Stream frames and control settings
 
@@ -60,6 +67,6 @@ Open the [local dashboard](http://127.0.0.1:8097). To reach it from another comp
 
 **Home Assistant.** Enable `home_assistant = true` and `preview = true` under `[mqtt]`, enable MQTT Discovery in Home Assistant, and restart the gateway. This also keeps the preview stream running when the dashboard is closed.
 
-**Local person detection.** Run `xiaomiqtt -c detector.toml detect` against a continuous preview feed. Set `[mqtt].host`, `[detection].sources = ["front"]` and `[detection].pyramid_url` to your AI Pyramid detector endpoint. The CPU checks for motion first. For a moving scene, the service POSTs the original JPEG to `/detect` and expects a JSON list of person boxes with `confidence` and pixel coordinates `xyxy`. A positive result publishes `person_detected` and the same JPEG under a shared event ID.
+**Local person detection.** Run `xiaomiqtt -c detector.toml detect` against a continuous preview feed. Set `[mqtt].host` to your broker and `[detection].pyramid_url` to your AI Pyramid endpoint. Omit `sources` in automatic mode to follow new cameras, or set `sources = ["front"]` to limit detection. The CPU checks for motion first. For a moving scene, the service POSTs the original JPEG to `/detect` and expects a JSON list of person boxes with `confidence` and pixel coordinates `xyxy`. A positive result publishes `person_detected` and the same JPEG under a shared event ID.
 
 [Example configuration](config.example.toml) · [Detailed reference in Russian](docs/usage.ru.md) · [MIT license](LICENSE) · [Third-party notices](NOTICE)

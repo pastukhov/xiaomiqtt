@@ -10,7 +10,7 @@ from pathlib import Path
 
 import aiohttp
 
-from .camera import CameraPool, atomic_write, authenticate
+from .camera import CameraPool, atomic_write, authenticate, device_source
 from .config import Config, DetectionConfig, load_config, load_detection_config
 from .events import EventPoller, fetch_cloud_events, manual_event, now_ms
 from .gateway import SnapshotWorker, Topics
@@ -26,10 +26,11 @@ def arguments(argv=None):
   parser.add_argument("-c", "--config", type=Path, default=Path("config.toml"))
   commands = parser.add_subparsers(dest="command", required=True)
   photo = commands.add_parser("photo", help="Capture a fresh local JPEG")
-  photo.add_argument("source")
+  photo.add_argument("source", nargs="?", help="Camera source (defaults to first available)")
   photo.add_argument("output", type=Path)
   mqtt = commands.add_parser("mqtt", help="Publish camera events and snapshots")
   mqtt.add_argument("--snapshot", metavar="SOURCE", help="Publish one diagnostic snapshot, then exit")
+  commands.add_parser("discover", help="List available cameras and their local addresses")
   commands.add_parser("detect", help="Detect people in MQTT camera previews")
   panel = commands.add_parser("web", help="Serve the local MQTT camera dashboard")
   panel.add_argument("--port", type=int, default=8097)
@@ -49,7 +50,8 @@ async def poll(pool: CameraPool, source: str, worker: SnapshotWorker, broker, co
       if device is None:
         LOG.warning("%s camera missing from inventory or has unsupported model", source)
         await asyncio.sleep(max(30, config.poll_interval))
-        await pool.discover()
+        if not config.auto_discover:
+          await pool.discover()
         continue
       if poller is None or poller.did != device.did:
         poller = EventPoller(
@@ -87,55 +89,75 @@ async def consume(worker: SnapshotWorker) -> None:
       LOG.warning("%s MQTT snapshot publication unconfirmed", worker.topics.source)
 
 
-async def run_mqtt(config: Config, pool: CameraPool, single: str | None, started: int) -> bool:
+async def run_source(config, pool, source, started, *, single=False):
   from .mqtt import Broker, PublishError
 
-  sources = [single] if single else config.cameras
-  pairs = []
-  tasks = []
+  topics = Topics(source, config.prefix)
+  broker = Broker(config, topics, status=not single)
+  worker = SnapshotWorker(topics, broker.publish, pool.snapshot, config.queue_size, config.queue_max_age)
+  preview = None
   try:
-    for source in sources:
-      topics = Topics(source, config.prefix)
-      broker = Broker(config, topics, status=single is None)
-      worker = SnapshotWorker(topics, broker.publish, pool.snapshot, config.queue_size, config.queue_max_age)
-      pairs.append((broker, worker))
-      await broker.start()
-      if single:
-        await broker.wait_ready()
-        await worker.submit(manual_event(source))
-        return await worker.run_next()
+    await broker.start()
+    if single:
+      await broker.wait_ready()
+      await worker.submit(manual_event(source))
+      return await worker.run_next()
+    async with asyncio.TaskGroup() as tasks:
       if config.preview:
         from .preview import Preview, broadcast
-        pool.previews[source] = Preview(pool, source)
-        tasks.append(asyncio.create_task(
-          broadcast(pool.previews[source], broker, continuous=config.home_assistant),
-        ))
+        preview = pool.previews[source] = Preview(pool, source)
+        tasks.create_task(broadcast(preview, broker, continuous=config.home_assistant))
       if config.settings:
         from .settings import CameraSettings
-        tasks.append(asyncio.create_task(CameraSettings(pool, broker).run()))
-      tasks.extend([
-        asyncio.create_task(poll(pool, source, worker, broker, config, started)),
-        asyncio.create_task(consume(worker)),
-      ])
-    await asyncio.gather(*tasks)
-    return True
-  except PublishError as exc:
-    LOG.error("%s", exc)
-    return False
+        tasks.create_task(CameraSettings(pool, broker).run())
+      tasks.create_task(poll(pool, source, worker, broker, config, started))
+      tasks.create_task(consume(worker))
   finally:
-    for task in tasks:
-      task.cancel()
-    await asyncio.gather(*tasks, return_exceptions=True)
-    await asyncio.gather(*(preview.close() for preview in pool.previews.values()))
-    # Each source can drain concurrently even when another loses the broker.
-    async def finish(broker, worker):
+    if preview is not None:
+      await preview.close()
+      pool.previews.pop(source, None)
+    try:
+      await worker.drain()
+    except PublishError:
+      LOG.warning("%s could not report pending snapshots during shutdown", source)
+    finally:
+      await broker.stop()
+
+
+async def run_mqtt(config, pool, single, started):
+  from .mqtt import PublishError
+
+  if single:
+    try:
+      return await run_source(config, pool, single, started, single=True)
+    except PublishError as error:
+      LOG.error("%s", error)
+      return False
+  async with asyncio.TaskGroup() as group:
+    if not config.auto_discover:
+      for source in config.cameras:
+        group.create_task(run_source(config, pool, source, started))
+      return True
+    running = {}
+    while True:
+      desired = {s: (d.did, d.host) for s, d in pool.devices.items()}
+      for source in list(running):
+        identity, task = running[source]
+        if desired.get(source) != identity:
+          task.cancel()
+          await asyncio.gather(task, return_exceptions=True)
+          del running[source]
+          if source not in desired:
+            pool._locks.pop(source, None)
+      for source, identity in desired.items():
+        if source not in running:
+          LOG.info("%s discovered at %s", source, identity[1])
+          running[source] = identity, group.create_task(run_source(config, pool, source, now_ms()))
+      await asyncio.sleep(config.discovery_interval)
       try:
-        await worker.drain()
-      except PublishError:
-        LOG.warning("%s could not report pending snapshots during shutdown", worker.topics.source)
-      finally:
-        await broker.stop()
-    await asyncio.gather(*(finish(*pair) for pair in pairs))
+        await pool.discover()
+      except (XiaomiError, OSError, TimeoutError) as error:
+        LOG.warning("Camera inventory refresh failed (%s), retrying", type(error).__name__)
 
 
 async def run(args, config: Config | DetectionConfig) -> bool:
@@ -148,8 +170,6 @@ async def run(args, config: Config | DetectionConfig) -> bool:
       await run_detection(config)
       return True
     source = getattr(args, "source", None) or getattr(args, "snapshot", None)
-    if source is not None and source not in config.cameras:
-      raise ValueError("Unknown camera source")
     started = now_ms()
     if args.command == "web":
       from .web import serve
@@ -161,10 +181,26 @@ async def run(args, config: Config | DetectionConfig) -> bool:
         LOG.info("Xiaomi credentials saved")
         return True
       cloud = XiaomiCloud(session, "cn")
-      pool = CameraPool(cloud, config.cameras, config.capture_timeout, config.credentials)
+      pool = CameraPool(cloud, config.cameras, config.capture_timeout, config.credentials,
+                        auto_discover=config.auto_discover or args.command == "discover")
       await authenticate(cloud, config.credentials)
-      await pool.discover()
+      try:
+        await pool.discover()
+      except (XiaomiError, OSError, TimeoutError) as error:
+        if args.command != "mqtt" or source or not config.auto_discover:
+          raise
+        LOG.warning("Initial inventory unavailable (%s), retrying", type(error).__name__)
+      if args.command == "discover":
+        for name, device in sorted(pool.devices.items()):
+          print(name, device.host, device.model, device_source(device), sep="\t")
+        return True
+      if source is not None and source not in config.cameras and source not in pool.devices:
+        raise ValueError("Unknown camera source. Run xiaomiqtt discover to list cameras.")
       if args.command == "photo":
+        if source is None:
+          if not pool.devices:
+            raise ValueError("No supported cameras found for this Xiaomi account")
+          source = min(pool.devices)
         jpeg = await pool.snapshot(source)
         atomic_write(args.output, jpeg)
         LOG.info("%s JPEG saved (%d bytes)", source, len(jpeg))

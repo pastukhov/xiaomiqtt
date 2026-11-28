@@ -43,6 +43,8 @@ class FrameInbox:
 
   def offer(self, source: str, frame: Frame) -> None:
     with self._lock:
+      if len(self._frames) >= 32 and source not in self._frames:
+        return
       if not self._frames:
         self._loop.call_soon_threadsafe(self._ready.set)
       self._frames[source] = frame
@@ -189,6 +191,18 @@ class Detector:
     sample = await asyncio.to_thread(sample_jpeg, frame, self.config.max_image_pixels)
     if sample is None or not self.is_live(frame):
       return
+    if source not in self.motion:
+      if self.config.sources:
+        return
+      if len(self.motion) >= 32:
+        idle = next((s for s, state in self.motion.items() if s not in self.pending and state.previous
+                     and self.clock() - state.previous.frame.received > self.config.quiet_period
+                     + self.config.frame_max_age), None)
+        if idle is None:
+          return
+        del self.motion[idle], self.topics[idle]
+      self.motion[source] = CameraMotion()
+      self.topics[source] = Topics(source, self.config.prefix)
     state = self.motion[source]
     previous = state.previous
     new_session = previous is None or previous.frame.connection is not frame.connection
@@ -218,7 +232,7 @@ class Detector:
 
   async def check_once(self) -> bool:
     now = self.clock()
-    sources = self.config.sources
+    sources = self.config.sources or tuple(self.motion)
     for offset in range(len(sources)):
       index = (self.next_source + offset) % len(sources)
       source = sources[index]

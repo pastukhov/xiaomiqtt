@@ -6,9 +6,18 @@ import logging
 from dataclasses import dataclass
 from time import monotonic
 
+from .config import SOURCE
 from .events import Event
 
 LOG = logging.getLogger(__name__)
+
+
+def topic_source(topic: str, prefix: str, suffix: str) -> str | None:
+  base = prefix + "xiaomi/"
+  if not topic.startswith(base) or not topic.endswith(suffix):
+    return None
+  source = topic[len(base):-len(suffix)]
+  return source if SOURCE.fullmatch(source) else None
 
 
 @dataclass(frozen=True)
