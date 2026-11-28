@@ -201,6 +201,7 @@ class TutkClient:
         self = cls(str(ip), provision, on_status)
         try:
             sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 * 1024 * 1024)
             sock.setblocking(False)
             sock.bind(('0.0.0.0', 0))
             self._sock = sock

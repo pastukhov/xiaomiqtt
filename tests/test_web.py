@@ -1,12 +1,24 @@
 import asyncio
 import unittest
+from io import BytesIO
+
+from PIL import Image
 from unittest.mock import Mock
 
 from xiaomiqtt.web import Dashboard, CommandError
-from xiaomiqtt.preview import Preview
+from xiaomiqtt.preview import Preview, has_concealment_field
 
 
 class WebTests(unittest.IsolatedAsyncioTestCase):
+  def test_gray_concealment_preserves_night_and_color_frames(self):
+    for color, expected in [((130, 130, 130), True), ((10, 10, 10), False),
+                            ((185, 110, 90), False)]:
+      image = Image.new("RGB", (640, 360), color)
+      image.paste("white", (30, 12, 100, 19))
+      buffer = BytesIO()
+      image.save(buffer, "JPEG")
+      self.assertEqual(has_concealment_field(buffer.getvalue()), expected)
+
   async def test_result_requires_correct_source_and_id(self):
     panel = Dashboard(Mock(cameras={"a": "", "b": ""}, prefix="", mqtt_username=None, mqtt_tls=False))
     send = Mock()
@@ -43,6 +55,34 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
     with self.assertRaises(ConnectionError):
       await asyncio.wait_for(preview.next(-1), timeout=0.1)
     await preview.close()
+
+  async def test_decoder_eof_waits_for_another_keyframe_in_same_session(self):
+    from unittest.mock import AsyncMock, patch
+
+    pool = Mock(devices={"cam": Mock()}, _locks={"cam": asyncio.Lock()}, cloud=AsyncMock())
+    preview = Preview(pool, "cam")
+    client = AsyncMock()
+    resumed = asyncio.Event()
+
+    async def decode(active_client):
+      self.assertIs(active_client, client)
+      if preview.frame:
+        raise ExceptionGroup("decoder", [asyncio.IncompleteReadError(b"", 10)])
+      resumed.set()
+      await asyncio.Future()
+
+    preview.frame = b"old JPEG"
+    with patch("xiaomiqtt.preview.TutkClient.connect", return_value=client) as connect:
+      with patch.object(preview, "decode_stream", side_effect=decode):
+        task = asyncio.create_task(preview.run())
+        try:
+          await asyncio.wait_for(resumed.wait(), 1)
+          connect.assert_awaited_once()
+          self.assertIsNone(preview.frame)
+        finally:
+          task.cancel()
+          await asyncio.gather(task, return_exceptions=True)
+    client.close.assert_awaited_once()
 
   async def test_lease_expires_during_startup_and_releases_preview(self):
     from time import monotonic

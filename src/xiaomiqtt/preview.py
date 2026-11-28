@@ -2,15 +2,28 @@
 
 import asyncio
 import logging
+from io import BytesIO
 from time import monotonic
 
 import paho.mqtt.client as mqtt
+from PIL import Image
 
 from .camera import CODECS, MAX_JPEG_BYTES, read_keyframe
 from .protocol.errors import XiaomiError
 from .protocol.tutk import TutkClient
 
 LOG = logging.getLogger(__name__)
+
+
+def has_concealment_field(jpeg):
+  # A missing HEVC reference can decode successfully into neutral gray (~130)
+  # with a few residual blocks or timestamp digits. Sample at JPEG 1/8 scale.
+  with Image.open(BytesIO(jpeg)) as image:
+    image.draft("RGB", (max(1, image.width // 8), max(1, image.height // 8)))
+    sample = image.convert("RGB")
+    neutral = sum(1 for r, g, b in sample.getdata()
+                  if 123 <= min(r, g, b) and max(r, g, b) <= 137)
+    return neutral >= 0.90 * sample.width * sample.height
 
 
 class Preview:
@@ -63,33 +76,42 @@ class Preview:
       provision = await self.pool.cloud.legacy_provision_ipc020(device)
       client = await TutkClient.connect(device.host, provision, quality="sd")
       try:
-        async with asyncio.timeout(30):
-          codec, first = await read_keyframe(client)
-        launch = asyncio.create_task(asyncio.create_subprocess_exec(
-          "ffmpeg", "-nostdin", "-loglevel", "error", "-max_alloc", "67108864",
-          "-probesize", "65536", "-analyzeduration", "100000",
-          "-threads", "1", "-f", CODECS[codec],
-          "-i", "pipe:0", "-an", "-filter_threads", "1",
-          "-vf", "fps=3", "-threads", "1", "-q:v", "4", "-c:v", "mjpeg", "-f", "mpjpeg", "pipe:1",
-          stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-          stderr=asyncio.subprocess.DEVNULL,
-        ))
-        try:
-          proc = await asyncio.shield(launch)
-        except asyncio.CancelledError:
+        while True:
           try:
-            await self.stop_decoder(await launch)
-          except OSError:
-            pass
-          raise
-        try:
-          async with asyncio.TaskGroup() as tasks:
-            tasks.create_task(self.feed_decoder(client, proc, codec, first))
-            tasks.create_task(self.read_frames(proc.stdout))
-        finally:
-          await self.stop_decoder(proc)
+            await self.decode_stream(client)
+          except* (asyncio.IncompleteReadError, BrokenPipeError, ConnectionResetError):
+            self.frame = None
+            self.notify()
+            LOG.warning("%s decoder lost sync; waiting for a fresh keyframe", self.source)
       finally:
         await client.close()
+
+  async def decode_stream(self, client):
+    async with asyncio.timeout(30):
+      codec, first = await read_keyframe(client)
+    launch = asyncio.create_task(asyncio.create_subprocess_exec(
+      "ffmpeg", "-nostdin", "-xerror", "-err_detect", "explode", "-loglevel", "error", "-max_alloc", "67108864",
+      "-probesize", "65536", "-analyzeduration", "100000",
+      "-threads", "1", "-f", CODECS[codec],
+      "-i", "pipe:0", "-an", "-filter_threads", "1",
+      "-vf", "fps=3", "-threads", "1", "-q:v", "4", "-c:v", "mjpeg", "-f", "mpjpeg", "pipe:1",
+      stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+      stderr=asyncio.subprocess.DEVNULL,
+    ))
+    try:
+      proc = await asyncio.shield(launch)
+    except asyncio.CancelledError:
+      try:
+        await self.stop_decoder(await launch)
+      except OSError:
+        pass
+      raise
+    try:
+      async with asyncio.TaskGroup() as tasks:
+        tasks.create_task(self.feed_decoder(client, proc, codec, first))
+        tasks.create_task(self.read_frames(proc.stdout))
+    finally:
+      await self.stop_decoder(proc)
 
   @staticmethod
   async def stop_decoder(proc):
@@ -118,7 +140,10 @@ class Preview:
         size = int(fields[b"content-length"])
         if not 0 < size <= MAX_JPEG_BYTES:
           raise ValueError("Invalid preview frame size")
-        self.frame = await stream.readexactly(size)
+        frame = await stream.readexactly(size)
+      if has_concealment_field(frame):
+        continue
+      self.frame = frame
       self.sequence += 1
       self.updated = monotonic()
       self.notify()
