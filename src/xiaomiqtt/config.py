@@ -61,6 +61,7 @@ class DetectionConfig:
   request_timeout: float = 3.0
   max_jpeg_bytes: int = 2 * 1024 * 1024
   max_image_pixels: int = 4 * 1024 * 1024
+  negative_examples: dict[str, Path] = field(default_factory=dict)
   ignore_boxes: dict[str, tuple[Box, ...]] = field(default_factory=dict)
 
 
@@ -179,6 +180,11 @@ def load_detection_config(path: Path) -> DetectionConfig:
   if (parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username is not None
       or parsed.path != "/detect" or parsed.query or parsed.fragment or port == 0):
     raise ValueError("detection.pyramid_url must be an HTTP(S) /detect URL")
+  examples = detection.get("negative_examples", {})
+  if (not isinstance(examples, dict) or
+      any(not SOURCE.fullmatch(k) or (sources and k not in sources) or
+          not isinstance(v, str) or not v.strip() for k, v in examples.items())):
+    raise ValueError("detection.negative_examples must map camera names to directories")
   return DetectionConfig(
     tuple(sources), url, **mqtt_connection(mqtt),
     pixel_delta=number(detection, "pixel_delta", 20, 1, 255),
@@ -191,6 +197,7 @@ def load_detection_config(path: Path) -> DetectionConfig:
     request_timeout=number(detection, "request_timeout", 3.0, 0.1, 30),
     max_jpeg_bytes=number(detection, "max_jpeg_bytes", 2 * 1024 * 1024, 1024, 4 * 1024 * 1024),
     max_image_pixels=number(detection, "max_image_pixels", 4 * 1024 * 1024, 1024, 16 * 1024 * 1024),
+    negative_examples={k: path.parent / v for k, v in examples.items()},
     ignore_boxes=load_ignore_boxes(detection.get("ignore_boxes", {}), sources),
   )
 

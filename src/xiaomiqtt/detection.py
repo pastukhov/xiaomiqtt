@@ -13,6 +13,7 @@ from uuid import uuid4
 import aiohttp
 from PIL import Image, ImageChops
 
+from .appearance import NegativeExamples
 from .config import Box, DetectionConfig
 from .events import Event
 from .gateway import Topics
@@ -179,6 +180,7 @@ class Detector:
     self.topics = {source: Topics(source, config.prefix) for source in config.sources}
     self.pending: dict[str, Pending] = {}
     self.next_source = 0
+    self.examples = {s: NegativeExamples(p) for s, p in config.negative_examples.items()}
     self.motion_pixels = config.changed_fraction * SAMPLE_SIZE[0] * SAMPLE_SIZE[1]
 
   def is_live(self, frame: Frame) -> bool:
@@ -258,6 +260,9 @@ class Detector:
     try:
       async with asyncio.timeout(deadline - self.clock()):
         people = await self.pyramid.detect(frame.jpeg, sample.size)
+        if people and source in self.examples:
+          if not await self.examples[source].contains_person(frame.jpeg, people, self.pyramid):
+            return
     except (PyramidError, TimeoutError) as error:
       now = self.clock()
       if now >= state.next_error_log:
