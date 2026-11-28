@@ -1,0 +1,14 @@
+**
+!Dockerfile
+!pyproject.toml
+!LICENSE
+!NOTICE
+!src/
+!src/xiaomiqtt/
+!src/xiaomiqtt/*.py
+!src/xiaomiqtt/protocol/
+!src/xiaomiqtt/protocol/*.py
+!src/xiaomiqtt/static/
+!src/xiaomiqtt/static/*.html
+!src/xiaomiqtt/static/*.js
+!src/xiaomiqtt/static/*.css

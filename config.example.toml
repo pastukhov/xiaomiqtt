@@ -1,0 +1,42 @@
+poll_interval = 5
+event_overlap = 30
+max_event_age = 120
+queue_size = 4
+queue_max_age = 15
+capture_timeout = 55
+
+[xiaomi]
+credentials = "login.json"
+
+[cameras]
+# Replace this documentation address with the IPv4 address of your camera.
+front = "192.0.2.10"
+
+[mqtt]
+settings = true
+preview = true
+# Publish continuous preview and Home Assistant discovery (opt-in).
+home_assistant = false
+# home_assistant_bridge_status_topic = "xiaomiqtt/ha-bridge/status"
+host = "localhost"
+port = 1883
+tls = false
+# topic_prefix = "home"
+
+# Used by the separate `xiaomiqtt detect` process.
+# [detection]
+# sources = ["front"] # Defaults to the names in [cameras].
+# pyramid_url = "http://pyramid.example.net:8175/detect"
+# pixel_delta = 20
+# changed_fraction = 0.02
+# consecutive_pairs = 2
+# retry_interval = 1.0
+# quiet_period = 10.0
+# frame_max_age = 5.0
+# stream_gap = 2.0
+# request_timeout = 3.0
+# max_jpeg_bytes = 2097152
+# max_image_pixels = 4194304
+# Optional per-camera filters for recurring false detections, with normalized xyxy coordinates.
+# [detection.ignore_boxes]
+# front = [[0.10, 0.20, 0.15, 0.30]]

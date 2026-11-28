@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Камеры</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <main>
+    <header class="page-header">
+      <h1>Камеры</h1>
+      <p id="connection" class="connection" role="status">Подключение к MQTT</p>
+    </header>
+    <section class="cameras" aria-label="Превью камер"></section>
+    <section class="settings" aria-labelledby="settings-title">
+      <header>
+        <h2 id="settings-title">Настройки камеры</h2>
+        <label for="camera">Камера <select id="camera"></select></label>
+      </header>
+      <p id="settings-state" role="status">Загрузка настроек</p>
+      <div id="controls"></div>
+    </section>
+  </main>
+</body>
+</html>
