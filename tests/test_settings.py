@@ -2,7 +2,7 @@ import json
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
-from time import monotonic
+from time import monotonic, time
 
 from xiaomiqtt.gateway import Topics
 from xiaomiqtt.settings import CameraSettings
@@ -16,6 +16,18 @@ class SettingsTests(unittest.IsolatedAsyncioTestCase):
     self.handler = CameraSettings(
       SimpleNamespace(devices={"cam-3": self.device}, cloud=self.cloud), self.broker,
     )
+
+  async def test_motor_step_is_not_repeated_after_lost_ack(self):
+    client = SimpleNamespace(video_ready=True, pan_tilt=AsyncMock(side_effect=TimeoutError))
+    self.handler.pool.previews = {"cam-3": SimpleNamespace(active=True, client=client)}
+    command = {"request_id": "step", "pan": "left", "expires_at": int(time()) + 15}
+    for _ in range(2):
+      await self.handler.command(monotonic(), json.dumps(command))
+      self.assertEqual(self.broker.publish.await_args.args[1]["status"], "unconfirmed")
+    await self.handler.command(monotonic(), json.dumps(dict(command, request_id="old", expires_at=0)))
+    self.assertEqual(self.broker.publish.await_args.args[1]["status"], "expired")
+    client.pan_tilt.assert_awaited_once_with("left")
+    self.cloud.request.assert_not_awaited()
 
   async def test_set_then_observe(self):
     row = {"did": "123", "siid": 2, "piid": 4, "code": 0}

@@ -35,6 +35,7 @@ class Preview:
     self.updated = 0.0
     self.changed = asyncio.Event()
     self.task = None
+    self.client = None
 
   @property
   def active(self):
@@ -75,6 +76,7 @@ class Preview:
       device = self.pool.devices[self.source]
       provision = await self.pool.cloud.legacy_provision_ipc020(device)
       client = await TutkClient.connect(device.host, provision, quality="sd")
+      self.client = client
       try:
         while True:
           try:
@@ -84,6 +86,7 @@ class Preview:
             self.notify()
             LOG.warning("%s decoder lost sync; waiting for a fresh keyframe", self.source)
       finally:
+        self.client = None
         await client.close()
 
   async def decode_stream(self, client):

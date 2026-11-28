@@ -24,7 +24,7 @@ FRESH_SECONDS = 5
 REQUEST_INTERVAL = 4
 MAX_COMMANDS = 16
 OUTCOMES = {
-  "confirmed", "invalid_command", "expired", "camera_unavailable",
+  "acknowledged", "busy", "confirmed", "invalid_command", "expired", "camera_unavailable",
   "device_rejected", "unconfirmed", "transport_error",
 }
 
@@ -254,7 +254,10 @@ class Dashboard:
       state.waiting_since = state.waiting_since or now
 
   async def set_property(self, source, name, value, timeout=25):
-    if name not in PROPERTIES or name == "motion_tracking" or not valid_value(name, value):
+    if name == "pan":
+      if value not in ("left", "right"):
+        raise CommandError("invalid_command")
+    elif name not in PROPERTIES or name == "motion_tracking" or not valid_value(name, value):
       raise CommandError("invalid_command")
     if not self.client.is_connected():
       raise CommandError("disconnected")
@@ -267,8 +270,11 @@ class Dashboard:
     try:
       properties = mqtt.Properties(mqtt.PacketTypes.PUBLISH)
       properties.MessageExpiryInterval = 15
+      payload = {name: value, "request_id": ident}
+      if name == "pan":
+        payload["expires_at"] = int(time()) + 15
       result = self.client.publish(self.topics[source].settings + "/set",
-                                   json.dumps({name: value, "request_id": ident}), qos=1,
+                                   json.dumps(payload), qos=0 if name == "pan" else 1,
                                    properties=properties)
       if result.rc != mqtt.MQTT_ERR_SUCCESS:
         raise CommandError("disconnected")

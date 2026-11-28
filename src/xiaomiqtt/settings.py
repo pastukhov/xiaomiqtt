@@ -84,6 +84,7 @@ class CameraSettings:
     self.broker = broker
     self.topic = broker.topics.settings
     self.source = broker.topics.source
+    self.pan_requests = {}
     self.known = {}
     self.latest_observation = 0
     self.latest_status = "unavailable"
@@ -133,6 +134,9 @@ class CameraSettings:
         if not isinstance(ident, str) or not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", ident):
           return
         result["request_id"] = ident
+      if "pan" in cmd:
+        result["status"] = await self.pan(cmd, result.get("request_id"))
+        return
       if len(cmd) != 1:
         return
       name, value = next(iter(cmd.items()))
@@ -163,6 +167,31 @@ class CameraSettings:
       result["status"] = "transport_error"
     finally:
       await self.broker.publish(self.topic + "/result", result)
+
+  async def pan(self, command, ident):
+    if (not ident or set(command) != {"pan", "expires_at"} or command["pan"] not in ("left", "right")
+        or type(command["expires_at"]) is not int):
+      return "invalid_command"
+    now = time()
+    self.pan_requests = {k: v for k, v in self.pan_requests.items() if v[0] > now}
+    if ident in self.pan_requests:
+      return self.pan_requests[ident][1]
+    expires = command["expires_at"]
+    if not now < expires <= now + 30:
+      return "expired"
+    preview = self.pool.previews.get(self.source)
+    client = preview.client if preview and preview.active else None
+    if client is None or not client.video_ready:
+      return "camera_unavailable"
+    if len(self.pan_requests) >= 128:
+      return "busy"
+    self.pan_requests[ident] = (expires, "unconfirmed")
+    try:
+      await client.pan_tilt(command["pan"])
+    except (XiaomiError, OSError, TimeoutError):
+      return "unconfirmed"
+    self.pan_requests[ident] = (expires, "acknowledged")
+    return "acknowledged"
 
   async def poll(self):
     while True:

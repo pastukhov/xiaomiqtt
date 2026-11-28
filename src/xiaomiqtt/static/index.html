@@ -20,6 +20,12 @@
         <label for="camera">Камера <select id="camera"></select></label>
       </header>
       <p id="settings-state" role="status">Загрузка настроек</p>
+      <div class="control" role="group" aria-label="Поворот камеры">
+        <strong>Поворот камеры</strong>
+        <button type="button" data-pan="left" disabled>← Влево</button>
+        <button type="button" data-pan="right" disabled>Вправо →</button>
+        <output id="pan-result" aria-live="polite"></output>
+      </div>
       <div id="controls"></div>
     </section>
   </main>

@@ -61,7 +61,7 @@ h2 { font-size: 1.25rem; }
   border: 1px solid var(--border);
   border-radius: 10px;
 }
-.control label { grid-column: 1 / -1; font-size: .88rem; font-weight: 600; }
+.control strong, .control label { grid-column: 1 / -1; font-size: .88rem; font-weight: 600; }
 .control output { color: var(--secondary); min-height: 1.15em; grid-column: 1 / -1; font-size: .78rem; }
 .control output[data-error="true"] { color: #ffc2b2; }
 .control output[data-confirmed="true"] { color: var(--accent); }

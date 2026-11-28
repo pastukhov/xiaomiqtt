@@ -17,6 +17,7 @@ const videoLabels = {
   live: "В эфире",
 };
 const resultLabels = {
+  acknowledged: "Команда принята камерой",
   confirmed: "Подтверждено камерой",
   device_rejected: "Камера отклонила запрос",
   camera_unavailable: "Камера недоступна",
@@ -80,6 +81,9 @@ function addCamera(source, displayName) {
 }
 function addControls() {
   const container = document.querySelector("#controls");
+  for (const button of document.querySelectorAll("[data-pan]")) {
+    button.addEventListener("click", () => void sendCommand("pan", button.dataset.pan));
+  }
   for (const [key, [title, options]] of Object.entries(labels)) {
     const box = element("div", undefined, "control");
     const label = element("label", title);
@@ -101,7 +105,7 @@ function addControls() {
       control.draft = true;
       refreshControls();
     });
-    button.addEventListener("click", () => void setProperty(key, control));
+    button.addEventListener("click", () => void sendCommand(key, JSON.parse(input.value), control));
     box.append(label, input);
     if (key !== "motion_tracking") box.append(button);
     box.append(output);
@@ -110,6 +114,14 @@ function addControls() {
 }
 function refreshControls() {
   const camera = snapshot.cameras[selected];
+  for (const button of document.querySelectorAll("[data-pan]")) {
+    button.disabled = !snapshot.mqtt || camera?.status !== "online" || camera.video !== "live" || pending.has(selected);
+  }
+  const pan = outcome.get(selected);
+  document.querySelector("#pan-result").textContent = pan?.key !== "pan" ? ""
+    : pan.status === "pending" ? "Отправка команды"
+    : pan.status === "unconfirmed" ? "Проверьте положение камеры по видео"
+    : resultLabels[pan.status] ?? "";
   const settings = camera?.settings;
   const editor = document.querySelector("#settings-state");
   const fresh = new Set(camera?.settings_fresh ?? []);
@@ -143,9 +155,9 @@ function refreshControls() {
     output.dataset.confirmed = String(status === "confirmed");
   }
 }
-async function setProperty(key, control) {
+async function sendCommand(key, value, control) {
   const source = selected;
-  const value = JSON.parse(control.input.value);
+  if (!source || pending.has(source)) return;
   pending.add(source);
   outcome.set(source, {key, status: "pending"});
   refreshControls();
@@ -163,7 +175,7 @@ async function setProperty(key, control) {
   } finally {
     pending.delete(source);
     outcome.set(source, {key, status});
-    if (selected === source) control.draft = false;
+    if (control && selected === source) control.draft = false;
     await refreshState();
   }
 }
