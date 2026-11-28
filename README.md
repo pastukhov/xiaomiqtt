@@ -16,13 +16,14 @@ cd xiaomiqtt
 docker build -t xiaomiqtt .
 mkdir -p local
 cp config.example.toml local/config.toml
+cp endpoints.env.example local/endpoints.env
 ```
 
 В примере включён автопоиск. После QR-входа шлюз получает список камер из вашего Xiaomi Home. Вводить их IP-адреса не требуется.
 
 ```bash
 xcam() {
-  docker run --rm --network host --user "$(id -u):$(id -g)" \
+  docker run --rm --env-file "$PWD/local/endpoints.env" --network host --user "$(id -u):$(id -g)" \
     -v "$PWD/local:/config" xiaomiqtt -c /config/config.toml "$@"
 }
 xcam login --qr-image /config/login-qr.png
@@ -46,16 +47,16 @@ file local/first.jpg
 
 ## Подключить MQTT и посмотреть камеры
 
-Укажите адрес брокера MQTT 5 в `[mqtt].host` и порт в `[mqtt].port`. С `--network host` значение `localhost` подходит для брокера на том же Linux-хосте. В примере уже включены `preview` и `settings`. Для брокера с авторизацией задайте в окружении `XIAOMIQTT_MQTT_USERNAME` и `XIAOMIQTT_MQTT_PASSWORD`.
+В `local/endpoints.env` задайте `XIAOMIQTT_MQTT_HOST` и `XIAOMIQTT_MQTT_PORT` вашего брокера MQTT 5. Эти переменные читают шлюз, панель и детектор. В примере уже включены превью и настройки. Для брокера с авторизацией передайте `XIAOMIQTT_MQTT_USERNAME` и `XIAOMIQTT_MQTT_PASSWORD` через окружение.
 
 ```bash
-docker run -d --name xiaomiqtt-gateway --restart unless-stopped --network host \
+docker run -d --env-file "$PWD/local/endpoints.env" --name xiaomiqtt-gateway --restart unless-stopped --network host \
   --user "$(id -u):$(id -g)" -e XIAOMIQTT_MQTT_USERNAME -e XIAOMIQTT_MQTT_PASSWORD \
   -v "$PWD/local:/config:ro" xiaomiqtt
 
-docker run --rm --network host -e XIAOMIQTT_MQTT_USERNAME -e XIAOMIQTT_MQTT_PASSWORD \
+docker run --rm --env-file "$PWD/local/endpoints.env" --network host -e XIAOMIQTT_MQTT_USERNAME -e XIAOMIQTT_MQTT_PASSWORD \
   -v "$PWD/local/config.toml:/config/config.toml:ro" xiaomiqtt \
-  -c /config/config.toml web --port 8097
+  -c /config/config.toml web
 ```
 
 Откройте [веб-панель](http://127.0.0.1:8097) на хосте. Она показывает превью всех камер и подтверждение после изменения настройки. Если панель работает на сервере, выполните на компьютере `ssh -L 8097:127.0.0.1:8097 user@server`, затем откройте тот же адрес.
@@ -66,6 +67,17 @@ docker run --rm --network host -e XIAOMIQTT_MQTT_USERNAME -e XIAOMIQTT_MQTT_PASS
 | Событие | `xiaomi/front/event` | JSON с `event_type` и `event_id`, QoS 1 |
 | Снимок для YAIC | `yaic/input/front/image` | JSON с `device`, `event_id` и JPEG в `image_b64`, QoS 1 |
 | Настройки и результат записи | `xiaomi/front/settings`, `…/settings/set`, `…/settings/result` | Последнее состояние хранится на брокере. Команда и ответ передаются без retain |
+
+## Адреса через окружение
+
+Переменные окружения имеют приоритет над TOML. Для панели явные аргументы `--host` и `--port` имеют высший приоритет. После редактирования env-файла пересоздайте контейнеры. [Пример env-файла](endpoints.env.example)
+
+| Переменная | Назначение |
+| --- | --- |
+| `XIAOMIQTT_MQTT_HOST`, `XIAOMIQTT_MQTT_PORT`, `XIAOMIQTT_MQTT_TLS` | Адрес брокера, порт и TLS (`true` или `false`) |
+| `XIAOMIQTT_PYRAMID_URL` | Полный HTTP(S)-адрес сервиса Pyramid с путём `/detect` |
+| `XIAOMIQTT_WEB_HOST`, `XIAOMIQTT_WEB_PORT` | IP и порт панели (по умолчанию `127.0.0.1:8097`). При привязке к LAN управление камерами доступно клиентам этой сети. |
+| `XIAOMIQTT_CAMERAS` | Необязательный JSON-объект с именами камер и IPv4 либо стабильными ID. Заменяет секцию `[cameras]`. При автопоиске адреса приходят из Xiaomi Home. |
 
 ## Home Assistant и обнаружение людей
 

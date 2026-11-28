@@ -33,7 +33,8 @@ def arguments(argv=None):
   commands.add_parser("discover", help="List available cameras and their local addresses")
   commands.add_parser("detect", help="Detect people in MQTT camera previews")
   panel = commands.add_parser("web", help="Serve the local MQTT camera dashboard")
-  panel.add_argument("--port", type=int, default=8097)
+  panel.add_argument("--host", default=os.environ.get("XIAOMIQTT_WEB_HOST", "127.0.0.1"))
+  panel.add_argument("--port", type=int, default=os.environ.get("XIAOMIQTT_WEB_PORT", "8097"))
   qr = commands.add_parser("login", help="Authorize through a Xiaomi Home QR code")
   qr.add_argument("--qr-image", type=Path, default=Path("xiaomi-qr.png"))
   return parser.parse_args(argv)
@@ -177,7 +178,7 @@ async def run(args, config: Config | DetectionConfig) -> bool:
     started = now_ms()
     if args.command == "web":
       from .web import serve
-      await serve(config, args.port)
+      await serve(config, args.port, args.host)
       return True
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session:
       if args.command == "login":

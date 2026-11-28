@@ -16,13 +16,14 @@ cd xiaomiqtt
 docker build -t xiaomiqtt .
 mkdir -p local
 cp config.example.toml local/config.toml
+cp endpoints.env.example local/endpoints.env
 ```
 
 The sample enables automatic discovery. After login the gateway reads supported cameras and their local addresses from your Xiaomi Home inventory.
 
 ```bash
 xcam() {
-  docker run --rm --network host --user "$(id -u):$(id -g)" \
+  docker run --rm --env-file "$PWD/local/endpoints.env" --network host --user "$(id -u):$(id -g)" \
     -v "$PWD/local:/config" xiaomiqtt -c /config/config.toml "$@"
 }
 xcam login --qr-image /config/login-qr.png
@@ -44,16 +45,16 @@ Run `xcam discover` to list source names, addresses, models and stable IDs. To n
 
 ## Stream frames and control settings
 
-Set the MQTT 5 broker host and port in `local/config.toml`. The sample enables previews and settings. For an authenticated broker, export `XIAOMIQTT_MQTT_USERNAME` and `XIAOMIQTT_MQTT_PASSWORD` before starting the containers.
+Set `XIAOMIQTT_MQTT_HOST` and `XIAOMIQTT_MQTT_PORT` in `local/endpoints.env` to your MQTT 5 broker. The gateway, dashboard and detector use the same names. The sample enables previews and settings. For an authenticated broker, export `XIAOMIQTT_MQTT_USERNAME` and `XIAOMIQTT_MQTT_PASSWORD` before starting the containers.
 
 ```bash
-docker run -d --name xiaomiqtt-gateway --restart unless-stopped --network host \
+docker run -d --env-file "$PWD/local/endpoints.env" --name xiaomiqtt-gateway --restart unless-stopped --network host \
   --user "$(id -u):$(id -g)" -e XIAOMIQTT_MQTT_USERNAME -e XIAOMIQTT_MQTT_PASSWORD \
   -v "$PWD/local:/config:ro" xiaomiqtt
 
-docker run --rm --network host -e XIAOMIQTT_MQTT_USERNAME -e XIAOMIQTT_MQTT_PASSWORD \
+docker run --rm --env-file "$PWD/local/endpoints.env" --network host -e XIAOMIQTT_MQTT_USERNAME -e XIAOMIQTT_MQTT_PASSWORD \
   -v "$PWD/local/config.toml:/config/config.toml:ro" xiaomiqtt \
-  -c /config/config.toml web --port 8097
+  -c /config/config.toml web
 ```
 
 Open the [local dashboard](http://127.0.0.1:8097). To reach it from another computer, run `ssh -L 8097:127.0.0.1:8097 user@server` there and open the same URL.
@@ -64,6 +65,17 @@ Open the [local dashboard](http://127.0.0.1:8097). To reach it from another comp
 | `xiaomi/front/event` | Event type, ID and timestamps, QoS 1 |
 | `yaic/input/front/image` | JSON with `device`, `event_id` and a Base64 JPEG in `image_b64`, QoS 1 |
 | `xiaomi/front/settings` | Retained settings. Send one setting to `xiaomi/front/settings/set` and read confirmation from `xiaomi/front/settings/result`. |
+
+## Deployment addresses
+
+Environment variables override TOML. For the web listener, explicit `--host` and `--port` take precedence. Recreate containers after changing their environment file. [Example environment](endpoints.env.example)
+
+| Variable | Purpose |
+| --- | --- |
+| `XIAOMIQTT_MQTT_HOST`, `XIAOMIQTT_MQTT_PORT`, `XIAOMIQTT_MQTT_TLS` | Broker address, port and TLS (`true` or `false`) |
+| `XIAOMIQTT_PYRAMID_URL` | Full HTTP(S) URL ending in `/detect` for the person detector |
+| `XIAOMIQTT_WEB_HOST`, `XIAOMIQTT_WEB_PORT` | Dashboard bind IP and port (default `127.0.0.1:8097`). Binding to a LAN interface makes camera controls accessible to clients on that network. |
+| `XIAOMIQTT_CAMERAS` | Optional JSON mapping of source names to IPv4 addresses or stable IDs, replacing the TOML camera table. Automatic discovery needs no camera addresses. |
 
 **Home Assistant.** Enable `home_assistant = true` and `preview = true` under `[mqtt]`, enable MQTT Discovery in Home Assistant, and restart the gateway. This also keeps the preview stream running when the dashboard is closed.
 

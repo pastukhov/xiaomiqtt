@@ -91,6 +91,17 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
       self.assertEqual(response.status, 200)
       self.assertIn("Камеры", await response.text())
 
+  async def test_configured_bind_address_controls_host_validation(self):
+    from aiohttp.test_utils import TestClient, TestServer
+    from xiaomiqtt.web import create_app
+
+    for host, expected in (("127.0.0.2", "127.0.0.2:9009"), ("0.0.0.0", "127.0.0.1:9009"),
+                           ("::1", "[::1]:9009")):
+      with self.subTest(bind=host):
+        async with TestClient(TestServer(create_app(Mock(), 9009, host))) as client:
+          self.assertEqual((await client.get("/", headers={"Host": expected})).status, 200)
+          self.assertEqual((await client.get("/", headers={"Host": "external.example:9009"})).status, 403)
+
   async def test_retained_copy_is_fresh_only_with_matching_recent_observation(self):
     import json
     from time import time

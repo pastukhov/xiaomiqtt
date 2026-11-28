@@ -1,6 +1,7 @@
 """Load local configuration and validate camera and MQTT identifiers."""
 
 import ipaddress
+import json
 import os
 import re
 import tomllib
@@ -76,10 +77,17 @@ def mqtt_connection(mqtt: dict) -> dict:
   prefix = mqtt.get("topic_prefix", "")
   if not isinstance(prefix, str) or prefix and not re.fullmatch(r"[\w-]+(?:/[\w-]+)*", prefix):
     raise ValueError("Invalid MQTT topic prefix")
-  host = mqtt.get("host", "localhost")
+  host = os.environ.get("XIAOMIQTT_MQTT_HOST", mqtt.get("host", "localhost"))
   tls = mqtt.get("tls", False)
-  if not isinstance(host, str) or not host or type(tls) is not bool:
+  if "XIAOMIQTT_MQTT_TLS" in os.environ:
+    tls = {"true": True, "1": True, "false": False, "0": False}.get(os.environ["XIAOMIQTT_MQTT_TLS"].lower())
+  if not isinstance(host, str) or not host or any(c.isspace() for c in host) or type(tls) is not bool:
     raise ValueError("Invalid MQTT host or TLS setting")
+  if "XIAOMIQTT_MQTT_PORT" in os.environ:
+    raw = os.environ["XIAOMIQTT_MQTT_PORT"]
+    if not re.fullmatch(r"[0-9]{1,5}", raw):
+      raise ValueError("Invalid XIAOMIQTT_MQTT_PORT")
+    mqtt = {**mqtt, "port": int(raw)}
   return {
     "mqtt_host": host,
     "mqtt_port": number(mqtt, "port", 8883 if tls else 1883, 1, 65535),
@@ -112,16 +120,44 @@ def load_ignore_boxes(table: object, sources: list[str]) -> dict[str, tuple[Box,
   return ignored
 
 
+def camera_selectors(data: dict) -> dict[str, str]:
+  camera_section = data.get("cameras", {})
+  if "XIAOMIQTT_CAMERAS" in os.environ:
+    try:
+      camera_section = json.loads(os.environ["XIAOMIQTT_CAMERAS"])
+    except (ValueError, RecursionError):
+      raise ValueError("XIAOMIQTT_CAMERAS must be a JSON object") from None
+  if not isinstance(camera_section, dict):
+    raise ValueError("Expected a camera source-to-address mapping")
+  cameras = {}
+  for source, host in camera_section.items():
+    if not SOURCE.fullmatch(source) or not isinstance(host, str):
+      raise ValueError("Invalid camera source or address")
+    if DEVICE_SOURCE.fullmatch(host):
+      cameras[source] = host
+      continue
+    try:
+      ip = ipaddress.IPv4Address(host)
+    except ValueError:
+      raise ValueError("Expected a camera IPv4 address or a stable ID from discover") from None
+    if ip.is_unspecified or ip.is_multicast or ip.is_loopback or int(ip) == 0xFFFFFFFF:
+      raise ValueError("Invalid camera IPv4 address")
+    cameras[source] = str(ip)
+  if len(set(cameras.values())) != len(cameras):
+    raise ValueError("Camera addresses must be unique")
+  return cameras
+
+
 def load_detection_config(path: Path) -> DetectionConfig:
   with path.open("rb") as stream:
     data = tomllib.load(stream)
-  detection = data.get("detection")
+  detection = data.get("detection", {})
   mqtt = data.get("mqtt", {})
   if not isinstance(detection, dict) or not isinstance(mqtt, dict):
     raise ValueError("Expected [detection] and [mqtt] configuration tables")
   sources = detection.get("sources")
   if sources is None:
-    cameras = data.get("cameras", {})
+    cameras = camera_selectors(data)
     account = data.get("xiaomi", {})
     if not isinstance(cameras, dict) or not isinstance(account, dict):
       raise ValueError("Expected [cameras] and [xiaomi] tables")
@@ -132,7 +168,7 @@ def load_detection_config(path: Path) -> DetectionConfig:
       or not all(isinstance(source, str) and SOURCE.fullmatch(source) for source in sources)
       or len(set(sources)) != len(sources)):
     raise ValueError("Configure 1–32 unique detection.sources or camera names")
-  url = detection.get("pyramid_url")
+  url = os.environ.get("XIAOMIQTT_PYRAMID_URL", detection.get("pyramid_url"))
   if not isinstance(url, str) or any(char.isspace() for char in url):
     raise ValueError("Invalid detection.pyramid_url")
   try:
@@ -164,8 +200,7 @@ def load_config(path: Path) -> Config:
     data = tomllib.load(stream)
   account = data.get("xiaomi", {})
   mqtt = data.get("mqtt", {})
-  camera_section = data.get("cameras", {})
-  if not all(isinstance(section, dict) for section in (account, mqtt, camera_section)):
+  if not isinstance(account, dict) or not isinstance(mqtt, dict):
     raise ValueError("Expected configuration tables")
   journal_events = account.get("journal_events", True)
   if type(journal_events) is not bool:
@@ -173,24 +208,11 @@ def load_config(path: Path) -> Config:
   credentials = account.get("credentials", "login.json")
   if not isinstance(credentials, str) or not credentials:
     raise ValueError("Invalid Xiaomi credentials path")
-  cameras = {}
-  for source, host in camera_section.items():
-    if not SOURCE.fullmatch(source) or not isinstance(host, str):
-      raise ValueError("Invalid camera source or address")
-    if DEVICE_SOURCE.fullmatch(host):
-      cameras[source] = host
-      continue
-    try:
-      ip = ipaddress.IPv4Address(host)
-    except ValueError:
-      raise ValueError("Expected a camera IPv4 address or a stable ID from discover") from None
-    if ip.is_unspecified or ip.is_multicast or ip.is_loopback or int(ip) == 0xFFFFFFFF:
-      raise ValueError("Invalid camera IPv4 address")
-    cameras[source] = str(ip)
+  cameras = camera_selectors(data)
   auto_discover = account.get("auto_discover", not cameras)
   if type(auto_discover) is not bool:
     raise ValueError("xiaomi.auto_discover must be a boolean")
-  if (not cameras and not auto_discover) or len(set(cameras.values())) != len(cameras):
+  if not cameras and not auto_discover:
     raise ValueError("Configure at least one camera with a unique address")
   connection = mqtt_connection(mqtt)
   preview = mqtt.get("preview", False)

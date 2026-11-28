@@ -4,6 +4,7 @@ import asyncio
 from collections import deque
 from dataclasses import dataclass
 from importlib.resources import files
+import ipaddress
 import json
 import logging
 from threading import Lock
@@ -279,10 +280,19 @@ class Dashboard:
       self.pending.pop(key, None)
 
 
-def create_app(panel, port):
+def create_app(panel, port, host="127.0.0.1"):
+  address = ipaddress.ip_address(host) if host != "localhost" else ipaddress.ip_address("127.0.0.1")
   @web.middleware
-  async def loopback_only(request, handler):
-    if request.host not in {f"127.0.0.1:{port}", f"localhost:{port}"}:
+  async def check_host(request, handler):
+    local = address
+    if address.is_unspecified:
+      local = ipaddress.ip_address(request.transport.get_extra_info("sockname")[0])
+    name = f"[{local}]" if local.version == 6 else str(local)
+    names = {name, "localhost"} if local.is_loopback else {name}
+    allowed = {f"{n}:{port}" for n in names}
+    if port == 80:
+      allowed.update(names)
+    if request.host not in allowed:
       raise web.HTTPForbidden()
     response = await handler(request)
     response.headers.update({
@@ -296,7 +306,7 @@ def create_app(panel, port):
     })
     return response
 
-  app = web.Application(middlewares=[loopback_only], client_max_size=2048)
+  app = web.Application(middlewares=[check_host], client_max_size=2048)
   assets = files("xiaomiqtt").joinpath("static")
 
   def static(name, content_type):
@@ -360,16 +370,16 @@ def create_app(panel, port):
   return app
 
 
-async def serve(config, port):
+async def serve(config, port, host="127.0.0.1"):
   if not 1 <= port <= 65535:
     raise ValueError("Invalid web port")
   panel = Dashboard(config)
-  runner = web.AppRunner(create_app(panel, port), shutdown_timeout=2, access_log=None)
+  runner = web.AppRunner(create_app(panel, port, host), shutdown_timeout=2, access_log=None)
   try:
     await panel.start()
     await runner.setup()
-    await web.TCPSite(runner, "127.0.0.1", port).start()
-    LOG.info("Dashboard http://127.0.0.1:%d", port)
+    await web.TCPSite(runner, host, port).start()
+    LOG.info("Dashboard listening on %s port %d", host, port)
     await asyncio.Future()
   finally:
     await runner.cleanup()
