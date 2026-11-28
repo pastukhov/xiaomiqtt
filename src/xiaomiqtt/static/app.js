@@ -72,18 +72,22 @@ function addCamera(source, displayName) {
   select.addEventListener("click", () => choose(source));
   const signal = element("span", videoLabels.waiting, "signal");
   footer.append(select, signal);
-  root.append(screen, footer);
+  const pan = document.querySelector("#pan-controls").content.firstElementChild.cloneNode(true);
+  pan.setAttribute("aria-label", `Поворот камеры ${displayName}`);
+  const panButtons = pan.querySelectorAll("[data-pan]");
+  for (const button of panButtons) {
+    button.addEventListener("click", () => void sendCommand(source, "pan", button.dataset.pan));
+  }
+  const panResult = pan.querySelector("output");
+  root.append(screen, footer, pan);
   document.querySelector(".cameras").append(root);
   cameraSelect.add(new Option(displayName, source));
-  const card = {root, screen, image, placeholder, select, signal, epoch: snapshot.epoch, sequence: "", url: ""};
+  const card = {root, screen, image, placeholder, select, signal, panButtons, panResult, epoch: snapshot.epoch, sequence: "", url: ""};
   cards.set(source, card);
   void readFrames(source, card);
 }
 function addControls() {
   const container = document.querySelector("#controls");
-  for (const button of document.querySelectorAll("[data-pan]")) {
-    button.addEventListener("click", () => void sendCommand("pan", button.dataset.pan));
-  }
   for (const [key, [title, options]] of Object.entries(labels)) {
     const box = element("div", undefined, "control");
     const label = element("label", title);
@@ -105,7 +109,7 @@ function addControls() {
       control.draft = true;
       refreshControls();
     });
-    button.addEventListener("click", () => void sendCommand(key, JSON.parse(input.value), control));
+    button.addEventListener("click", () => void sendCommand(selected, key, JSON.parse(input.value), control));
     box.append(label, input);
     if (key !== "motion_tracking") box.append(button);
     box.append(output);
@@ -114,14 +118,16 @@ function addControls() {
 }
 function refreshControls() {
   const camera = snapshot.cameras[selected];
-  for (const button of document.querySelectorAll("[data-pan]")) {
-    button.disabled = !snapshot.mqtt || camera?.status !== "online" || camera.video !== "live" || pending.has(selected);
+  for (const [source, card] of cards) {
+    const info = snapshot.cameras[source];
+    const disabled = !snapshot.mqtt || info?.status !== "online" || info.video !== "live" || pending.has(source);
+    for (const button of card.panButtons) button.disabled = disabled;
+    const pan = outcome.get(source);
+    card.panResult.textContent = pan?.key !== "pan" ? ""
+      : pan.status === "pending" ? "Отправка команды"
+      : pan.status === "unconfirmed" ? "Проверьте положение камеры по видео"
+      : resultLabels[pan.status] ?? "";
   }
-  const pan = outcome.get(selected);
-  document.querySelector("#pan-result").textContent = pan?.key !== "pan" ? ""
-    : pan.status === "pending" ? "Отправка команды"
-    : pan.status === "unconfirmed" ? "Проверьте положение камеры по видео"
-    : resultLabels[pan.status] ?? "";
   const settings = camera?.settings;
   const editor = document.querySelector("#settings-state");
   const fresh = new Set(camera?.settings_fresh ?? []);
@@ -155,8 +161,7 @@ function refreshControls() {
     output.dataset.confirmed = String(status === "confirmed");
   }
 }
-async function sendCommand(key, value, control) {
-  const source = selected;
+async function sendCommand(source, key, value, control) {
   if (!source || pending.has(source)) return;
   pending.add(source);
   outcome.set(source, {key, status: "pending"});

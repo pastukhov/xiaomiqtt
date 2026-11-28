@@ -40,6 +40,9 @@ h2 { font-size: 1.25rem; }
 .video .placeholder { color: var(--secondary); padding: 1rem; text-align: center; }
 .video.stale img { opacity: .45; }
 .card footer { padding: .75rem; }
+.pan { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; padding: 0 .75rem .75rem; }
+.pan output { grid-column: 1 / -1; color: var(--secondary); font-size: .85rem; }
+.pan output:empty { display: none; }
 .camera-name { min-width: 0; overflow-wrap: anywhere; text-align: left; }
 .signal { flex-shrink: 0; font-size: .85rem; }
 .settings { margin-top: 1.5rem; padding: clamp(1rem, 3vw, 1.6rem); }
@@ -61,7 +64,7 @@ h2 { font-size: 1.25rem; }
   border: 1px solid var(--border);
   border-radius: 10px;
 }
-.control strong, .control label { grid-column: 1 / -1; font-size: .88rem; font-weight: 600; }
+.control label { grid-column: 1 / -1; font-size: .88rem; font-weight: 600; }
 .control output { color: var(--secondary); min-height: 1.15em; grid-column: 1 / -1; font-size: .78rem; }
 .control output[data-error="true"] { color: #ffc2b2; }
 .control output[data-confirmed="true"] { color: var(--accent); }
